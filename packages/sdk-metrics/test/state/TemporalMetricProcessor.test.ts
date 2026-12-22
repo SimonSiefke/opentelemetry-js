@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { HrTime } from '@opentelemetry/api';
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 import { SumAggregator } from '../../src/aggregator';
@@ -149,6 +150,46 @@ describe('TemporalMetricProcessor', () => {
           assert.strictEqual(metric.dataPoints.length, 1);
           assertDataPoint(metric.dataPoints[0], {}, 1, [1, 0], [3, 3]);
         }
+      });
+    });
+
+    describe('delta collector with a collector that does not collect', () => {
+      it('should merge the recordings for the idle collector', () => {
+        const aggregator = new SumAggregator(true);
+        const deltaMetricStorage = new DeltaMetricProcessor(aggregator);
+        const temporalMetricStorage = new TemporalMetricProcessor(aggregator, [
+          deltaCollector1,
+          deltaCollector2,
+        ]);
+        const collect = (collector: MetricCollectorHandle, time: HrTime) =>
+          temporalMetricStorage.buildMetrics(
+            collector,
+            defaultInstrumentDescriptor,
+            deltaMetricStorage.collect(),
+            time
+          );
+
+        deltaMetricStorage.record(1, {}, 1000);
+        collect(deltaCollector1, [2, 2]);
+
+        const mergeSpy = sinon.spy(aggregator, 'merge');
+        for (let i = 0; i < 3; i++) {
+          deltaMetricStorage.record(1, {}, 3000);
+          collect(deltaCollector1, [4, 4]);
+        }
+        // Nothing is left to merge when the idle collector collects.
+        assert.strictEqual(mergeSpy.callCount, 3);
+
+        const metric = collect(deltaCollector2, [5, 5]);
+        assert.strictEqual(mergeSpy.callCount, 3);
+        assertMetricData(
+          metric,
+          DataPointType.SUM,
+          defaultInstrumentDescriptor,
+          AggregationTemporality.DELTA
+        );
+        assert.strictEqual(metric.dataPoints.length, 1);
+        assertDataPoint(metric.dataPoints[0], {}, 4, [1, 0], [5, 5]);
       });
     });
 
