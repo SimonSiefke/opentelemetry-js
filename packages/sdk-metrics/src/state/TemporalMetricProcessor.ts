@@ -13,6 +13,7 @@ import type { MetricData } from '../export/MetricData';
 import type { InstrumentDescriptor } from '../InstrumentDescriptor';
 import { AggregationTemporality } from '../export/AggregationTemporality';
 import type { Maybe } from '../utils';
+import { OVERFLOW_ATTRIBUTES, OVERFLOW_HASH_CODE } from '../utils';
 import type { MetricCollectorHandle } from './MetricCollector';
 import { AttributeHashMap } from './HashMap';
 
@@ -42,6 +43,7 @@ interface LastReportedHistory<T extends Maybe<Accumulation>> {
  */
 export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
   private _aggregator: Aggregator<T>;
+  private _cardinalityLimit: number;
   private _unreportedAccumulations = new Map<
     MetricCollectorHandle,
     AttributeHashMap<T>
@@ -53,9 +55,11 @@ export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
 
   constructor(
     aggregator: Aggregator<T>,
-    collectorHandles: MetricCollectorHandle[]
+    collectorHandles: MetricCollectorHandle[],
+    aggregationCardinalityLimit?: number
   ) {
     this._aggregator = aggregator;
+    this._cardinalityLimit = aggregationCardinalityLimit ?? 2000;
     collectorHandles.forEach(handle => {
       this._unreportedAccumulations.set(handle, new AttributeHashMap<T>());
     });
@@ -78,7 +82,7 @@ export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
   ): Maybe<MetricData> {
     this._stashAccumulations(currentAccumulations);
     const unreportedAccumulations =
-      this._takeUnreportedAccumulations(collector);
+      this._getMergedUnreportedAccumulations(collector);
 
     let result = unreportedAccumulations;
     let aggregationTemporality: AggregationTemporality;
@@ -106,7 +110,8 @@ export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
         result = TemporalMetricProcessor.merge(
           last.accumulations,
           unreportedAccumulations,
-          this._aggregator
+          this._aggregator,
+          this._cardinalityLimit
         );
       } else {
         result = TemporalMetricProcessor.calibrateStartTime(
@@ -144,35 +149,59 @@ export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
     );
   }
 
+  /**
+   * Merges the current accumulations into the unreported accumulations of each
+   * registered collector. Merging eagerly (instead of appending to a list)
+   * keeps what is retained for a collector bounded by the cardinality limit,
+   * no matter how often the other collectors collect before it does.
+   */
   private _stashAccumulations(currentAccumulation: AttributeHashMap<T>) {
-    // Merge right away instead of keeping a list. The list of a collector that
-    // never collects would grow with every collection of the other collectors.
-    for (const stash of this._unreportedAccumulations.values()) {
+    for (const unreported of this._unreportedAccumulations.values()) {
       TemporalMetricProcessor.merge(
-        stash,
+        unreported,
         currentAccumulation,
-        this._aggregator
+        this._aggregator,
+        this._cardinalityLimit
       );
     }
   }
 
-  private _takeUnreportedAccumulations(collector: MetricCollectorHandle) {
-    const result =
-      this._unreportedAccumulations.get(collector) ?? new AttributeHashMap<T>();
+  private _getMergedUnreportedAccumulations(collector: MetricCollectorHandle) {
+    const unreported = this._unreportedAccumulations.get(collector);
     this._unreportedAccumulations.set(collector, new AttributeHashMap<T>());
-    return result;
+    return unreported ?? new AttributeHashMap<T>();
   }
 
+  /**
+   * Merges the current accumulations into the last ones. If a cardinality
+   * limit is given, attribute sets that would exceed it are merged into the
+   * overflow attribute set instead.
+   */
   static merge<T extends Maybe<Accumulation>>(
     last: AttributeHashMap<T>,
     current: AttributeHashMap<T>,
-    aggregator: Aggregator<T>
+    aggregator: Aggregator<T>,
+    cardinalityLimit = Infinity
   ) {
     const result = last;
     const iterator = current.entries();
     let next = iterator.next();
     while (next.done !== true) {
-      const [key, record, hash] = next.value;
+      const [originalKey, record, originalHash] = next.value;
+      let key = originalKey;
+      let hash = originalHash;
+      if (!last.has(key, hash) && hash !== OVERFLOW_HASH_CODE) {
+        // The overflow attribute set reserves one of the cardinality-limit
+        // slots whether or not it is currently populated, so that a new
+        // attribute set cannot push an already-tracked one into overflow.
+        const size = last.has(OVERFLOW_ATTRIBUTES, OVERFLOW_HASH_CODE)
+          ? last.size - 1
+          : last.size;
+        if (size >= cardinalityLimit - 1) {
+          key = OVERFLOW_ATTRIBUTES;
+          hash = OVERFLOW_HASH_CODE;
+        }
+      }
       if (last.has(key, hash)) {
         const lastAccumulation = last.get(key, hash);
         // last.has() returned true, lastAccumulation is present.
