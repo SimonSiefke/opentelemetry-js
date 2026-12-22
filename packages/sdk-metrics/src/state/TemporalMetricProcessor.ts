@@ -44,7 +44,7 @@ export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
   private _aggregator: Aggregator<T>;
   private _unreportedAccumulations = new Map<
     MetricCollectorHandle,
-    AttributeHashMap<T>[]
+    AttributeHashMap<T>
   >();
   private _reportHistory = new Map<
     MetricCollectorHandle,
@@ -57,7 +57,7 @@ export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
   ) {
     this._aggregator = aggregator;
     collectorHandles.forEach(handle => {
-      this._unreportedAccumulations.set(handle, []);
+      this._unreportedAccumulations.set(handle, new AttributeHashMap<T>());
     });
   }
 
@@ -78,7 +78,7 @@ export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
   ): Maybe<MetricData> {
     this._stashAccumulations(currentAccumulations);
     const unreportedAccumulations =
-      this._getMergedUnreportedAccumulations(collector);
+      this._takeUnreportedAccumulations(collector);
 
     let result = unreportedAccumulations;
     let aggregationTemporality: AggregationTemporality;
@@ -145,27 +145,21 @@ export class TemporalMetricProcessor<T extends Maybe<Accumulation>> {
   }
 
   private _stashAccumulations(currentAccumulation: AttributeHashMap<T>) {
-    const registeredCollectors = this._unreportedAccumulations.keys();
-    for (const collector of registeredCollectors) {
-      let stash = this._unreportedAccumulations.get(collector);
-      if (stash === undefined) {
-        stash = [];
-        this._unreportedAccumulations.set(collector, stash);
-      }
-      stash.push(currentAccumulation);
+    // Merge right away instead of keeping a list. The list of a collector that
+    // never collects would grow with every collection of the other collectors.
+    for (const stash of this._unreportedAccumulations.values()) {
+      TemporalMetricProcessor.merge(
+        stash,
+        currentAccumulation,
+        this._aggregator
+      );
     }
   }
 
-  private _getMergedUnreportedAccumulations(collector: MetricCollectorHandle) {
-    let result = new AttributeHashMap<T>();
-    const unreportedList = this._unreportedAccumulations.get(collector);
-    this._unreportedAccumulations.set(collector, []);
-    if (unreportedList === undefined) {
-      return result;
-    }
-    for (const it of unreportedList) {
-      result = TemporalMetricProcessor.merge(result, it, this._aggregator);
-    }
+  private _takeUnreportedAccumulations(collector: MetricCollectorHandle) {
+    const result =
+      this._unreportedAccumulations.get(collector) ?? new AttributeHashMap<T>();
+    this._unreportedAccumulations.set(collector, new AttributeHashMap<T>());
     return result;
   }
 

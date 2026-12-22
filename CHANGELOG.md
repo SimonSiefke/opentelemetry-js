@@ -17,6 +17,8 @@ For notes on migrating to 3.x see [the 3.x migration guide](doc/3.x/migration-gu
 
 ### :bug: Bug Fixes
 
+* fix(sdk-metrics): don't accumulate unreported metrics without limit for a `MetricReader` that does not collect, when a view matches the instrument @SimonSiefke
+
 ### :books: Documentation
 
 ### :house: Internal
